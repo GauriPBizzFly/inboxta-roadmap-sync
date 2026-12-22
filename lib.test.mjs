@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { plan, branchTitle, istDate, ownerName, prStatus } from "./lib.mjs";
+import { plan, branchTitle, istDate, ownerName, prStatus, mentionsId } from "./lib.mjs";
 
 const NOW = "2026-12-22T10:00:00Z";
 const src = (over = {}) => ({ defaultBranch: "main", prs: [], branches: [], ...over });
@@ -82,4 +82,58 @@ test("a draft whose branch was deleted without a pull request is removed; hand-m
   ];
   const ops = plan({ items }, src(), NOW);
   assert.deepEqual(ops.map((o) => [o.op, o.itemId]), [["delete", "D1"]]);
+});
+
+test("mentionsId matches the ID as a whole token, any case", () => {
+  assert.equal(mentionsId("feat/sa-112-super-admin-levels", "SA-112"), true);
+  assert.equal(mentionsId("feat/SA112-levels", "SA-112"), true);
+  assert.equal(mentionsId("feat/sa-1120-other", "SA-112"), false);
+  assert.equal(mentionsId("feat(SA-112): super admin levels", "SA-112"), true);
+  assert.equal(mentionsId("feat/p4d-00-decisions", "P4d-00"), true);
+});
+
+const plannedCard = (over = {}) => ({ id: "P1", kind: "draft", fields: { ID: "SA-112", Status: "Ready", Priority: "High", Estimate: "3 days", ...over } });
+
+test("a branch naming a planned card's ID moves that card to In Progress instead of adding a new one", () => {
+  const ops = plan({ items: [plannedCard()] }, src({ branches: [{ name: "feat/sa-112-levels", ahead: 1, prCount: 0, author: "BobBizzFly" }] }), NOW);
+  assert.deepEqual(ops, [{ op: "set", itemId: "P1", fields: { Status: "In Progress", Branch: "feat/sa-112-levels", Started: "2026-12-22", Owner: "Bob" }, why: "SA-112 started on feat/sa-112-levels" }]);
+});
+
+test("a linked planned card is left alone while its branch is being worked on", () => {
+  const items = [plannedCard({ Status: "In Progress", Branch: "feat/sa-112-levels", Started: "2026-12-21" })];
+  assert.deepEqual(plan({ items }, src({ branches: [{ name: "feat/sa-112-levels", ahead: 3, prCount: 0 }] }), NOW), []);
+});
+
+test("the pull request card takes over the planned card's fields", () => {
+  const items = [plannedCard({ Status: "In Progress", Branch: "feat/sa-112-levels", Started: "2026-12-19" })];
+  const ops = plan({ items }, src({ prs: [pr({ headRefName: "feat/sa-112-levels", title: "feat(SA-112): levels" })] }), NOW);
+  assert.deepEqual(ops.map((o) => o.op), ["addPr", "delete"]);
+  assert.deepEqual(ops[0].fields, { Status: "In Review", Branch: "feat/sa-112-levels", Owner: "Alice", ID: "SA-112", Priority: "High", Estimate: "3 days", Started: "2026-12-19" });
+  assert.equal(ops[1].itemId, "P1");
+});
+
+test("a pull request opened before the sync saw its branch still finds the planned card by its title", () => {
+  const ops = plan({ items: [plannedCard()] }, src({ prs: [pr({ headRefName: "feat/levels", title: "SA-112 super admin levels" })] }), NOW);
+  assert.deepEqual(ops.map((o) => o.op), ["addPr", "delete"]);
+  assert.equal(ops[0].fields.ID, "SA-112");
+});
+
+test("a planned card goes back to Ready when its branch is deleted without a pull request", () => {
+  const items = [plannedCard({ Status: "In Progress", Branch: "feat/sa-112-levels" })];
+  const ops = plan({ items }, src(), NOW);
+  assert.deepEqual(ops.map((o) => [o.op, o.itemId]), [["set", "P1"], ["clear", "P1"]]);
+  assert.deepEqual(ops[0].fields, { Status: "Ready" });
+  assert.deepEqual(ops[1].fields, ["Branch"]);
+});
+
+test("Blocked and Ready planned cards with no matching branch are not touched", () => {
+  const items = [plannedCard(), plannedCard({ id: "P2", ID: "SA-02", Status: "Blocked" })];
+  const ops = plan({ items }, src({ branches: [{ name: "feat/other", ahead: 1, prCount: 0 }] }), NOW);
+  assert.deepEqual(ops.map((o) => o.op), ["addDraft"]);
+});
+
+test("an old merged pull request that mentions a planned ID does not take the planned card", () => {
+  const old = pr({ id: "PR_5", number: 5, state: "MERGED", merged: true, mergedAt: "2026-12-16T06:00:00Z", headRefName: "feat/x", title: "feat(SA-112): earlier work" });
+  const items = [{ id: "I5", kind: "pr", prNumber: 5, fields: { Status: "Done", Branch: "feat/x", Owner: "Alice", Started: "2026-12-16", Finished: "2026-12-16" } }, plannedCard()];
+  assert.deepEqual(plan({ items }, src({ prs: [old] }), NOW), []);
 });

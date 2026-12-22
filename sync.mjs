@@ -66,7 +66,7 @@ async function readSource() {
   const head = await gql(
     `query($o:String!,$n:String!){repository(owner:$o,name:$n){defaultBranchRef{name}
       pullRequests(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
-        id number state merged isDraft headRefName createdAt mergedAt author{login}}}}}`,
+        id number title state merged isDraft headRefName createdAt mergedAt author{login}}}}}`,
     { o: repoOwner, n: repoName },
   );
   const defaultBranch = head.repository.defaultBranchRef.name;
@@ -119,6 +119,13 @@ async function setFields(project, itemId, fields) {
 
 async function apply(project, op) {
   if (op.op === "set") return setFields(project, op.itemId, op.fields);
+  if (op.op === "clear") {
+    for (const name of op.fields) {
+      await gql(`mutation($p:ID!,$i:ID!,$f:ID!){clearProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f}){clientMutationId}}`,
+        { p: project.id, i: op.itemId, f: project.fields[name].id });
+    }
+    return;
+  }
   if (op.op === "delete") {
     return gql(`mutation($p:ID!,$i:ID!){deleteProjectV2Item(input:{projectId:$p,itemId:$i}){deletedItemId}}`, { p: project.id, i: op.itemId });
   }
@@ -141,7 +148,7 @@ const ops = plan(project, source, new Date().toISOString());
 const count = (kind) => ops.filter((o) => o.op === kind).length;
 console.log(
   `${project.items.length} cards, ${source.branches.length} branches, ${source.prs.length} recent pull requests -> ` +
-    `${count("addPr")} PR cards added, ${count("addDraft")} branch cards added, ${count("set")} updated, ${count("delete")} removed` +
+    `${count("addPr")} PR cards added, ${count("addDraft")} branch cards added, ${count("set")} updated, ${count("delete")} removed, ${count("clear")} reset` +
     (DRY_RUN ? " (dry run)" : ""),
 );
 for (const op of ops) {
